@@ -1,18 +1,16 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `frontend/` is the Vite + React SPA. UI lives in `frontend/src`, with `frontend/index.html` as the entry and `frontend/vite.config.ts` for dev proxying.
+- `frontend/` is the Vite + React SPA. UI lives in `frontend/src`, with `frontend/index.html` as the entry and `frontend/vite.config.ts` for the Cloudflare Vite plugin.
 - Tailwind + shadcn/ui live in `frontend/tailwind.config.js`, `frontend/postcss.config.cjs`, `frontend/src/components/ui`, and `frontend/src/lib/utils.ts`.
-- `api/` is the Hono API on Bun. Server entry is `api/src/index.ts`. Add routes under `api/src/routes/` and data access under `api/src/db/` as the app grows.
+- `api/` is the Hono API on Cloudflare Workers. Server entry is `api/src/index.ts`. Add routes under `api/src/routes/` and D1 migrations under `api/migrations/` as the app grows.
 - Root docs: `PLAN.md`, `to-do.md`, and `AGENTS.md`.
 
 ## Build, Test, and Development Commands
-- Frontend dev: `cd frontend && bun install && bun dev` (Vite on `localhost:5173`).
-- API dev: `cd api && bun install && bun dev` (Hono on `localhost:3001`).
-- API DB setup: `cd api && bun run migrate`.
-- Root helpers: `bun run dev:web` and `bun run dev:api`.
-- SPA build: `cd frontend && bun run build`, preview with `bun run preview`.
-- Tests are not configured yet; use `bun test` once added.
+- Install from the workspace root with `bun install --frozen-lockfile`.
+- Run `bun run migrate` for local D1, then `bun run dev` for both frontend and API on localhost:5173.
+- Use `bun run check` for the Worker build, type checks, tests and dependency audit.
+- Use the `cf` CLI from `frontend/` for Cloudflare. See README.md for remote operations.
 
 ## Coding Style & Naming Conventions
 - TypeScript + React (`.tsx`) in `frontend/src`, 2-space indentation, semicolons.
@@ -32,4 +30,4 @@
 
 ## Tooling & Runtime Notes
 - Use Bun for installs and scripts; avoid npm/yarn.
-- Vite runs the SPA; Hono runs the API. Configure CORS via `CORS_ORIGIN` if needed.
+- The SPA and API share an origin. Keep Worker bindings in `frontend/cloudflare.config.ts`.

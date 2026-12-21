@@ -122,7 +122,7 @@ export function Settings() {
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border bg-card/70">
         <div className="mx-auto flex w-full max-w-3xl items-center gap-4 px-6 py-4">
-          <Link to="/app" className="text-muted-foreground hover:text-foreground transition-colors">
+          <Link to="/app" aria-label={t("common.back")} className="text-muted-foreground hover:text-foreground transition-colors">
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div>

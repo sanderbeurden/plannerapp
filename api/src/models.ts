@@ -1,3 +1,5 @@
+import type { Env } from "../../frontend/cloudflare.config";
+
 export type AuthUser = {
   id: string;
   name: string;
@@ -5,6 +7,7 @@ export type AuthUser = {
 };
 
 export type AppBindings = {
+  Bindings: Env;
   Variables: {
     user: AuthUser;
   };
@@ -62,7 +65,7 @@ export type Appointment = {
   createdAt: string;
 };
 
-type DbClientRow = {
+export type DbClientRow = {
   id: string;
   name: string;
   first_name: string | null;
@@ -73,7 +76,7 @@ type DbClientRow = {
   created_at: string;
 };
 
-type DbServiceRow = {
+export type DbServiceRow = {
   id: string;
   name: string;
   duration_minutes: number;
@@ -81,7 +84,7 @@ type DbServiceRow = {
   created_at: string;
 };
 
-type DbAppointmentRow = {
+export type DbAppointmentRow = {
   id: string;
   client_id: string;
   service_id: string;

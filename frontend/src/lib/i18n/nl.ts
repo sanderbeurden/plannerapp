@@ -54,6 +54,7 @@ export const nl: TranslationKeys = {
     newPassword: "Nieuw wachtwoord",
     confirmPassword: "Bevestig wachtwoord",
     passwordsNoMatch: "Wachtwoorden komen niet overeen.",
+    passwordLength: "Gebruik 15 tot 256 tekens. Kies bijvoorbeeld een paar losse woorden.",
     passwordTooLong: "Wachtwoord is te lang.",
   },
   calendar: {
@@ -126,7 +127,8 @@ export const nl: TranslationKeys = {
     noServicesInline: "Nog geen diensten. Voeg diensten toe in Instellingen → Diensten.",
     noMatching: "Geen overeenkomende diensten",
     deleteConfirm: "\"{name}\" verwijderen?",
-    deleteWarning: "Deze actie kan niet ongedaan worden gemaakt. Bestaande afspraken met deze dienst blijven behouden.",
+    deleteWarning: "Je kunt alleen diensten zonder gekoppelde afspraken verwijderen.",
+    deleteFailed: "Verwijderen mislukt. Controleer of er afspraken aan deze dienst zijn gekoppeld.",
     placeholder: "bijv. Knippen, Manicure",
     minutes: "min",
     hour: "uur",
@@ -142,7 +144,7 @@ export const nl: TranslationKeys = {
     noClients: "Nog geen klanten",
     noClientsHint: "Voeg je eerste klant toe om te beginnen",
     deleteConfirm: "\"{name}\" verwijderen?",
-    deleteWarning: "Deze actie kan niet ongedaan worden gemaakt. Bestaande afspraken voor deze klant blijven behouden.",
+    deleteWarning: "Je kunt alleen klanten zonder gekoppelde afspraken verwijderen.",
     searchPlaceholder: "Zoek klanten...",
     errors: {
       deleteFailed: "Klant verwijderen mislukt.",

@@ -244,12 +244,12 @@ export function AppointmentModal({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-auto p-0 animate-appointment-appear md:max-w-sm">
+      <DialogContent aria-describedby={undefined} className="max-h-[85vh] overflow-auto p-0 animate-appointment-appear md:max-w-sm">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-card px-4 py-2.5">
           <DialogTitle className="text-base">
             {mode === "create" ? t("appointment.newAppointment") : t("appointment.editAppointment")}
           </DialogTitle>
-          <Button variant="ghost" size="icon" onClick={onClose} className="h-7 w-7">
+          <Button variant="ghost" size="icon" aria-label={t("common.close")} onClick={onClose} className="h-7 w-7">
             <X className="h-3.5 w-3.5" />
           </Button>
         </div>

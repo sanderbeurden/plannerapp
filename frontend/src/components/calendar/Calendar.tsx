@@ -331,7 +331,7 @@ export function Calendar() {
 
       {/* Mobile FAB */}
       <button
-        onClick={() => calendarState.openCreateModal()}
+        aria-label={t("appointment.newAppointment")} onClick={() => calendarState.openCreateModal()}
         className="group fixed bottom-6 right-5 sm:hidden z-40"
       >
         <span className="relative flex h-14 w-14 items-center justify-center rounded-full
@@ -341,7 +341,7 @@ export function Calendar() {
           transition-all duration-150 active:duration-75"
         >
           <Plus className="relative h-6 w-6 drop-shadow-sm
-            group-active:rotate-90 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]" />
+            group-active:rotate-90 transition-transform duration-300 [transition-timing-function:cubic-bezier(0.32,0.72,0,1)]" />
         </span>
       </button>
     </CalendarContext.Provider>

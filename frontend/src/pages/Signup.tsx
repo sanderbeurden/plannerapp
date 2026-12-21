@@ -25,6 +25,12 @@ export function Signup() {
     const email = String(formData.get("email") ?? "");
     const password = String(formData.get("password") ?? "");
 
+    if ([...password].length < 15 || [...password].length > 256) {
+      setStatus("error");
+      setMessage(t("auth.passwordLength"));
+      return;
+    }
+
     try {
       const result = await signUp(name, email, password);
       if (!result.ok) {
@@ -120,11 +126,17 @@ export function Signup() {
                   className="w-full bg-transparent outline-none"
                   type="password"
                   name="password"
+                  autoComplete="new-password"
+                  minLength={15}
+                  aria-describedby="password-help"
                   placeholder="••••••••"
                   required
                 />
               </div>
             </label>
+            <p id="password-help" className="text-sm text-muted-foreground">
+              {t("auth.passwordLength")}
+            </p>
             <Button className="w-full" size="lg" disabled={status === "loading"}>
               {status === "loading" ? `${t("auth.signUp")}...` : t("auth.signUp")}
             </Button>

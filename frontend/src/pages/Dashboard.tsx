@@ -1,29 +1,16 @@
-import { useState, useRef, useEffect } from "react";
-import { LogOut, Settings, Scissors, Users, Sliders } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LogOut, Settings, Scissors, Users, SlidersHorizontal } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/calendar";
 import { useAuth } from "@/lib/auth";
 import { useTranslation } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 
 export function Dashboard() {
   const { user, signOut } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [showSettings, setShowSettings] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setShowSettings(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
 
   const handleSignOut = async () => {
     await signOut();
@@ -60,47 +47,39 @@ export function Dashboard() {
             <div className="hidden text-sm text-muted-foreground md:block mr-2">
               {user?.name ?? "Owner"}
             </div>
-            <div className="relative" ref={menuRef}>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setShowSettings(!showSettings)}
-                className={cn("h-9 w-9", showSettings && "bg-muted")}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("common.settings")}
+                  className="h-9 w-9 data-[state=open]:bg-muted"
+                >
+                  <Settings className="h-[18px] w-[18px]" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                aria-label={t("common.settings")}
+                className="w-52 rounded-2xl p-1.5 shadow-lg"
               >
-                <Settings className="h-[18px] w-[18px]" />
-              </Button>
-              {showSettings && (
-                <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl border border-border/60 bg-card shadow-lg z-50 animate-appointment-appear">
-                  <div className="p-1.5">
-                    <Link
-                      to="/app/services"
-                      className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm active:bg-muted/80 hover:bg-muted transition-colors"
-                      onClick={() => setShowSettings(false)}
-                    >
-                      <Scissors className="h-4 w-4 text-muted-foreground" />
-                      {t("services.title")}
-                    </Link>
-                    <Link
-                      to="/app/clients"
-                      className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm active:bg-muted/80 hover:bg-muted transition-colors"
-                      onClick={() => setShowSettings(false)}
-                    >
-                      <Users className="h-4 w-4 text-muted-foreground" />
-                      {t("clients.title")}
-                    </Link>
-                    <Link
-                      to="/app/settings"
-                      className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm active:bg-muted/80 hover:bg-muted transition-colors"
-                      onClick={() => setShowSettings(false)}
-                    >
-                      <Sliders className="h-4 w-4 text-muted-foreground" />
-                      {t("common.settings")}
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
-            <Button variant="ghost" size="icon" onClick={handleSignOut} className="h-9 w-9">
+                {[
+                  { to: "/app/services", Icon: Scissors, label: t("services.title") },
+                  { to: "/app/clients", Icon: Users, label: t("clients.title") },
+                  { to: "/app/settings", Icon: SlidersHorizontal, label: t("common.settings") },
+                ].map(({ to, Icon, label }) => (
+                  <Link
+                    key={to}
+                    to={to}
+                    className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-muted focus-visible:bg-muted"
+                  >
+                    <Icon className="h-4 w-4 text-muted-foreground" />
+                    {label}
+                  </Link>
+                ))}
+              </PopoverContent>
+            </Popover>
+            <Button variant="ghost" size="icon" aria-label={t("auth.signOut")} onClick={handleSignOut} className="h-9 w-9">
               <LogOut className="h-[18px] w-[18px]" />
             </Button>
           </div>

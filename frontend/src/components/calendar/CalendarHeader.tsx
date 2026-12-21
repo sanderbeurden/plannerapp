@@ -58,7 +58,7 @@ export function CalendarHeader() {
         <Button
           variant="ghost"
           size="icon"
-          onClick={goToPrevious}
+          aria-label={t("common.previous")} onClick={goToPrevious}
           className="h-9 w-9 flex-shrink-0"
         >
           <ChevronLeft className="h-5 w-5" />
@@ -108,7 +108,7 @@ export function CalendarHeader() {
         <Button
           variant="ghost"
           size="icon"
-          onClick={goToNext}
+          aria-label={t("common.next")} onClick={goToNext}
           className="h-9 w-9 flex-shrink-0"
         >
           <ChevronRight className="h-5 w-5" />
@@ -156,7 +156,7 @@ function ViewSwitcher({
           "absolute top-[2px] bottom-[2px] md:top-[3px] md:bottom-[3px] rounded-lg md:rounded-xl",
           "bg-card",
           "shadow-[0_1px_4px_rgba(0,0,0,0.1),0_0.5px_1px_rgba(0,0,0,0.06)]",
-          "transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]",
+          "transition-all duration-500 [transition-timing-function:cubic-bezier(0.32,0.72,0,1)]",
           isWeek ? "left-[50%] right-[2px] md:right-[3px]" : "left-[2px] md:left-[3px] right-[50%]"
         )}
       />

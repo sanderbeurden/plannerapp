@@ -1,27 +1,22 @@
-/// <reference types="vitest" />
-import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
 import react from "@vitejs/plugin-react";
-import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
 
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src"),
-    },
-  },
+const resolve = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    mode !== "test" && cloudflare({
+      remoteBindings: false,
+      persistState: process.env.SJEDULE_TEST_STATE ? { path: process.env.SJEDULE_TEST_STATE } : true,
+    }),
+  ],
+  resolve: { alias: { "@": resolve("./src") } },
   test: {
     environment: "jsdom",
-    setupFiles: "./src/test/setup.ts",
+    setupFiles: ["./src/test/setup.ts"],
     css: true,
   },
-  server: {
-    port: 5173,
-    proxy: {
-      "/api": {
-        target: "http://localhost:3001",
-        changeOrigin: true,
-      },
-    },
-  },
-});
+}));

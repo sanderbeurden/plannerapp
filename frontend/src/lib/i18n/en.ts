@@ -52,6 +52,7 @@ export const en = {
     newPassword: "New password",
     confirmPassword: "Confirm password",
     passwordsNoMatch: "Passwords do not match.",
+    passwordLength: "Use 15 to 256 characters. A few unrelated words work well.",
     passwordTooLong: "Password is too long.",
   },
   calendar: {
@@ -124,7 +125,8 @@ export const en = {
     noServicesInline: "No services yet. Add services in Settings → Services.",
     noMatching: "No matching services",
     deleteConfirm: "Delete \"{name}\"?",
-    deleteWarning: "This action cannot be undone. Existing appointments using this service will remain.",
+    deleteWarning: "You can only delete services with no linked appointments.",
+    deleteFailed: "Could not delete the service. Check for linked appointments.",
     placeholder: "e.g., Haircut, Manicure",
     minutes: "min",
     hour: "hour",
@@ -140,7 +142,7 @@ export const en = {
     noClients: "No clients yet",
     noClientsHint: "Add your first client to get started",
     deleteConfirm: "Delete \"{name}\"?",
-    deleteWarning: "This action cannot be undone. Existing appointments for this client will remain.",
+    deleteWarning: "You can only delete clients with no linked appointments.",
     searchPlaceholder: "Search clients...",
     errors: {
       deleteFailed: "Failed to delete client.",

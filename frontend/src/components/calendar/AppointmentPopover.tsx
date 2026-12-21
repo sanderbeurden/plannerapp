@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { Clock, User, X, Edit, Trash2, CheckCircle, AlertCircle, Repeat } from "lucide-react";
+import { useState } from "react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Clock, User, X, Pencil, Trash2, CheckCircle, AlertCircle, Repeat } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
@@ -21,64 +22,10 @@ export function AppointmentPopover({
   onDelete,
   onStatusChange,
 }: AppointmentPopoverProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   const { t, monthNames } = useTranslation();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showEditScope, setShowEditScope] = useState(false);
   const isRecurring = !!appointment.recurrenceGroupId;
-
-  useEffect(() => {
-    // Store the previously focused element
-    previousFocusRef.current = document.activeElement as HTMLElement;
-
-    // Focus the close button on mount
-    closeButtonRef.current?.focus();
-
-    function handleClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    }
-
-    // Focus trap
-    function handleTab(e: KeyboardEvent) {
-      if (e.key !== "Tab" || !ref.current) return;
-
-      const focusableElements = ref.current.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      const firstElement = focusableElements[0];
-      const lastElement = focusableElements[focusableElements.length - 1];
-
-      if (e.shiftKey && document.activeElement === firstElement) {
-        e.preventDefault();
-        lastElement?.focus();
-      } else if (!e.shiftKey && document.activeElement === lastElement) {
-        e.preventDefault();
-        firstElement?.focus();
-      }
-    }
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleEscape);
-    document.addEventListener("keydown", handleTab);
-
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleEscape);
-      document.removeEventListener("keydown", handleTab);
-      // Restore focus on unmount
-      previousFocusRef.current?.focus();
-    };
-  }, [onClose]);
 
   const start = new Date(appointment.startUtc);
   const end = new Date(appointment.endUtc);
@@ -102,26 +49,11 @@ export function AppointmentPopover({
     },
   }[appointment.status];
 
-  const titleId = `appointment-title-${appointment.id}`;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/30 md:bg-background/60 backdrop-blur-sm animate-fade-in" onClick={onClose} />
-
-      {/* Sheet / Dialog */}
-      <div
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className={cn(
-          "relative w-full bg-card shadow-[0_-4px_40px_rgba(0,0,0,0.1)] pb-safe",
-          // Mobile: bottom sheet
-          "rounded-t-2xl p-5 pt-3 animate-slide-up",
-          // Desktop: centered dialog
-          "md:max-w-md md:rounded-2xl md:p-6 md:animate-appointment-appear md:shadow-soft md:border md:border-border"
-        )}
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[90dvh] overflow-y-auto p-5 pt-3 pb-safe md:max-w-md md:p-6"
       >
         {/* Mobile drag handle */}
         <div className="flex justify-center pb-3 md:hidden">
@@ -130,7 +62,7 @@ export function AppointmentPopover({
 
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1">
-            <h3 id={titleId} className="text-xl font-semibold tracking-tight">{appointment.service.name}</h3>
+            <DialogTitle className="text-xl font-semibold tracking-tight">{appointment.service.name}</DialogTitle>
             <div className={cn("mt-1.5 flex items-center gap-1.5 text-sm", statusConfig.className)}>
               <statusConfig.icon className="h-4 w-4" />
               <span>{statusConfig.label}</span>
@@ -143,12 +75,11 @@ export function AppointmentPopover({
             )}
           </div>
           <Button
-            ref={closeButtonRef}
             variant="ghost"
             size="icon"
             onClick={onClose}
             className="h-9 w-9 -mr-1 -mt-1"
-            aria-label="Close dialog"
+            aria-label={t("common.close")}
           >
             <X className="h-4 w-4" />
           </Button>
@@ -217,7 +148,7 @@ export function AppointmentPopover({
               if (isRecurring) setShowEditScope(true);
               else onEdit();
             }} className="h-10 md:h-9">
-              <Edit className="h-4 w-4" />
+              <Pencil className="h-4 w-4" />
               {t("common.edit")}
             </Button>
             <Button
@@ -305,7 +236,7 @@ export function AppointmentPopover({
             )}
           </div>
         )}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

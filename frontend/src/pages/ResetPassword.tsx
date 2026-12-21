@@ -14,7 +14,7 @@ export function ResetPassword() {
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
 
-  const params = new URLSearchParams(location.search);
+  const params = new URLSearchParams(location.hash.slice(1));
   const token = params.get("token") ?? "";
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -30,6 +30,12 @@ export function ResetPassword() {
     if (password !== confirm) {
       setStatus("error");
       setMessage(t("auth.passwordsNoMatch"));
+      return;
+    }
+
+    if ([...password].length < 15 || [...password].length > 256) {
+      setStatus("error");
+      setMessage(t("auth.passwordLength"));
       return;
     }
 
@@ -103,11 +109,17 @@ export function ResetPassword() {
                   className="w-full bg-transparent outline-none"
                   type="password"
                   name="password"
+                  autoComplete="new-password"
+                  minLength={15}
+                  aria-describedby="password-help"
                   placeholder="••••••••"
                   required
                 />
               </div>
             </label>
+            <p id="password-help" className="text-sm text-muted-foreground">
+              {t("auth.passwordLength")}
+            </p>
             <label className="block text-sm font-medium">
               {t("auth.confirmPassword")}
               <div className="mt-2 flex items-center gap-2 rounded-2xl border border-input bg-background px-4 py-3 text-sm">
@@ -116,6 +128,7 @@ export function ResetPassword() {
                   className="w-full bg-transparent outline-none"
                   type="password"
                   name="confirm"
+                  autoComplete="new-password"
                   placeholder="••••••••"
                   required
                 />

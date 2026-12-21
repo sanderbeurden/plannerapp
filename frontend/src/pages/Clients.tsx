@@ -107,7 +107,7 @@ export function Clients() {
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border bg-card/70">
         <div className="mx-auto flex w-full max-w-3xl items-center gap-4 px-6 py-4">
-          <Link to="/app" className="text-muted-foreground hover:text-foreground transition-colors">
+          <Link to="/app" aria-label={t("common.back")} className="text-muted-foreground hover:text-foreground transition-colors">
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div>
@@ -366,6 +366,7 @@ export function Clients() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`${t("common.edit")} ${client.fullName}`}
                           onClick={() => startEditing(client)}
                           className="h-8 w-8"
                         >
@@ -374,6 +375,7 @@ export function Clients() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`${t("common.delete")} ${client.fullName}`}
                           onClick={() => { setError(null); setDeleteConfirm(client.id); }}
                           className="h-8 w-8 text-muted-foreground hover:text-destructive"
                         >

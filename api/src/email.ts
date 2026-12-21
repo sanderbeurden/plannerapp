@@ -1,35 +1,32 @@
-type SendEmailInput = {
-  to: string;
-  subject: string;
-  text: string;
-  html?: string;
-};
+import type { Env } from "../../frontend/cloudflare.config";
+import { hashToken } from "./security";
 
-const RESEND_API_KEY = process.env.RESEND_API_KEY ?? "";
-const RESEND_FROM = process.env.RESEND_FROM ?? "";
-
-export async function sendEmail({ to, subject, text, html }: SendEmailInput) {
-  if (!RESEND_API_KEY || !RESEND_FROM) {
-    throw new Error("RESEND_API_KEY or RESEND_FROM is missing.");
-  }
-
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${RESEND_API_KEY}`,
-    },
-    body: JSON.stringify({
-      from: RESEND_FROM,
-      to: [to],
+export async function sendLink(env: Env, user: { id: string; email: string }, purpose: "verify" | "reset") {
+  const verify = purpose === "verify";
+  const token = crypto.randomUUID();
+  const hash = await hashToken(token);
+  const path = verify ? "/verify" : "/reset/confirm";
+  // A fragment stays in the browser, out of server access logs and referrers.
+  const link = `${env.APP_ORIGIN}${path}#token=${token}`;
+  const subject = verify ? "Verify your Sjedule account" : "Reset your Sjedule password";
+  await env.DB.prepare(`
+    INSERT INTO auth_tokens (token_hash, user_id, purpose, expires_at)
+    VALUES (?, ?, ?, unixepoch() + ?)
+    ON CONFLICT(user_id, purpose) DO UPDATE SET
+      token_hash = excluded.token_hash, expires_at = excluded.expires_at
+  `).bind(hash, user.id, purpose, verify ? 86400 : 3600).run();
+  try {
+    await env.EMAIL.send({
+      from: "hello@sjedule.com",
+      to: user.email,
       subject,
-      text,
-      html,
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => "");
-    throw new Error(`Resend failed: ${response.status} ${errorText}`);
+      html: `<p><a href="${link}">${subject}</a></p><p>If you did not request this, ignore this email.</p>`,
+      text: `${subject}: ${link}\n\nIf you didn't request this, ignore this email.`,
+    });
+    return true;
+  } catch {
+    console.error({ event: "email_delivery_failed", purpose });
+    await env.DB.prepare("DELETE FROM auth_tokens WHERE token_hash = ?").bind(hash).run();
+    return false;
   }
 }

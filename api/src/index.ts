@@ -1,25 +1,16 @@
 import { Hono } from "hono";
-import { cors } from "hono/cors";
-import bcrypt from "bcryptjs";
-import { logger } from "hono/logger";
-
-import {
-  clearSessionCookie,
-  createSession,
-  getSessionUser,
-  requireAuth,
-  setSessionCookie,
-} from "./auth";
-import { db } from "./db/client";
+import { bodyLimit } from "hono/body-limit";
+import type { Env } from "../../frontend/cloudflare.config";
+import { auth, deleteAccount, requireAuth } from "./auth";
+import { cleanup } from "./security";
 import { jsonCreated, jsonError, jsonOk } from "./http";
-import { getClientIp, isRateLimited, logAuthFailure } from "./security";
-import { hashToken } from "./auth";
-import { sendEmail } from "./email";
 import {
   mapAppointment,
+  type DbAppointmentRow,
   mapClient,
+  type DbClientRow,
   mapService,
-  type Appointment,
+  type DbServiceRow,
   type AppBindings,
   type AppointmentStatus,
 } from "./models";
@@ -31,19 +22,6 @@ import {
   isValidIsoDate,
 } from "./validation";
 
-export const app = new Hono<AppBindings>();
-app.use(logger());
-
-const port = Number(process.env.PORT ?? 3001);
-const corsOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:5173")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
-const PASSWORD_MAX_BYTES = 72;
-const EMAIL_VERIFY_EXPIRES_HOURS = 24;
-const PASSWORD_RESET_EXPIRES_HOURS = 2;
-const APP_BASE_URL = process.env.APP_BASE_URL ?? "http://localhost:5173";
 const CONNECTION_PLATFORMS = ["instagram", "facebook", "whatsapp"] as const;
 
 type ConnectionPlatform = (typeof CONNECTION_PLATFORMS)[number];
@@ -67,28 +45,11 @@ function normalizeConnectionStatus(value: string): ConnectionStatus {
   return value === "connected" ? "connected" : "disconnected";
 }
 
-function validateEnvironment() {
-  const missing = [];
-  if (!process.env.CORS_ORIGIN) missing.push("CORS_ORIGIN");
-  if (!process.env.APP_BASE_URL) missing.push("APP_BASE_URL");
-  if (!process.env.RESEND_API_KEY) missing.push("RESEND_API_KEY");
-  if (!process.env.RESEND_FROM) missing.push("RESEND_FROM");
-
-  if (missing.length > 0) {
-    const message = `[env] Missing ${missing.join(
-      ", "
-    )}. Email delivery may fail and defaults may be unsafe in production.`;
-    if (process.env.NODE_ENV === "production") {
-      throw new Error(message);
-    }
-    console.warn(message);
-  }
-}
-
 function csvEscape(value: unknown) {
   if (value === null || value === undefined) return "";
-  const str = String(value);
-  if (/[",\n]/.test(str)) {
+  const raw = String(value);
+  const str = typeof value === "string" && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+  if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -102,354 +63,53 @@ function toCsv(rows: Record<string, unknown>[], headers: string[]) {
   return lines.join("\n");
 }
 
-function createTokenWithExpiry(hours: number) {
-  const token = crypto.randomUUID();
-  const tokenHash = hashToken(token);
-  const expiresAt = Math.floor(Date.now() / 1000) + hours * 60 * 60;
-  return { token, tokenHash, expiresAt };
-}
+export const app = new Hono<AppBindings>();
 
-validateEnvironment();
+app.use("*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  c.header("Referrer-Policy", "no-referrer");
+  if (!["GET", "HEAD"].includes(c.req.method)) {
+    const origin = c.req.header("Origin");
+    if (origin !== new URL(c.req.url).origin || c.req.header("Sec-Fetch-Site") === "cross-site") {
+      return jsonError(c, "Invalid origin.", 403, "INVALID_ORIGIN");
+    }
+  }
+  await next();
+});
+app.use("*", bodyLimit({ maxSize: 64 * 1024 }));
 
-app.use(
-  "/api/*",
-  cors({
-    origin: (origin) => {
-      if (!origin) return corsOrigins[0] ?? "";
-      return corsOrigins.includes(origin) ? origin : undefined;
-    },
-    credentials: true,
-  })
-);
+app.onError((error, c) => {
+  if (error.message.includes("APPOINTMENT_OVERLAP")) {
+    return jsonError(c, "Appointment overlaps an existing booking.", 409, "APPOINTMENT_OVERLAP");
+  }
+  if (error.message.includes("UNIQUE constraint failed: clients.user_id")) {
+    return jsonError(c, "Client with this name already exists.", 409, "CLIENT_DUPLICATE");
+  }
+  if (error.message.includes("FOREIGN KEY constraint failed")) {
+    return jsonError(c, "A related record is missing or still in use.", 409, "RELATED_RECORD");
+  }
+  console.error({ event: "request_failed", method: c.req.method, type: error.name });
+  return jsonError(c, "Request failed.", 500);
+});
 
-app.get("/api/health", c => {
+app.get("/api/health", async c => {
+  await c.env.DB.prepare("SELECT 1 FROM users LIMIT 1").first();
   return c.json({ ok: true });
 });
 
-app.post("/api/auth/login", async c => {
-  const body = await c.req.json().catch(() => null);
-  const email = typeof body?.email === "string" ? body.email : "";
-  const password = typeof body?.password === "string" ? body.password : "";
-  const ip = getClientIp(c);
-  const emailKey = email.trim().toLowerCase();
+app.route("/api/auth", auth);
+app.use("/api/*", requireAuth);
+app.post("/api/account/delete", deleteAccount);
 
-  if (
-    isRateLimited(`auth:login:ip:${ip}`, { windowMs: 10 * 60 * 1000, max: 30 }) ||
-    (emailKey &&
-      isRateLimited(`auth:login:${ip}:${emailKey}`, { windowMs: 10 * 60 * 1000, max: 8 }))
-  ) {
-    return jsonError(c, "Too many requests. Please try again later.", 429, "RATE_LIMIT");
-  }
-
-  if (!email || !password) {
-    return jsonError(c, "Email and password required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (Buffer.byteLength(password, "utf8") > PASSWORD_MAX_BYTES) {
-    return jsonError(c, "Password too long.", 400, "AUTH_PASSWORD_TOO_LONG");
-  }
-
-  const user = db
-    .query(
-      "SELECT id, name, email, password_hash, email_verified_at FROM users WHERE email = ? LIMIT 1"
-    )
-    .get(email) as
-    | {
-        id: string;
-        name: string;
-        email: string;
-        password_hash: string;
-        email_verified_at: string | null;
-      }
-    | null;
-
-  if (!user) {
-    logAuthFailure({ email: emailKey, ip, reason: "invalid_credentials" });
-    return jsonError(c, "Invalid credentials.", 401, "AUTH_INVALID_CREDENTIALS");
-  }
-
-  const passwordMatches = bcrypt.compareSync(password, user.password_hash);
-  if (!passwordMatches) {
-    logAuthFailure({ userId: user.id, email: emailKey, ip, reason: "invalid_credentials" });
-    return jsonError(c, "Invalid credentials.", 401, "AUTH_INVALID_CREDENTIALS");
-  }
-
-  if (!user.email_verified_at) {
-    logAuthFailure({ userId: user.id, email: emailKey, ip, reason: "email_unverified" });
-    return jsonError(c, "Email not verified.", 403, "AUTH_EMAIL_NOT_VERIFIED");
-  }
-
-  const token = createSession(user.id);
-  setSessionCookie(c, token);
-
-  return c.json({
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-    },
-  });
-});
-
-app.post("/api/auth/signup", async c => {
-  const body = await c.req.json().catch(() => null);
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
-  const email = typeof body?.email === "string" ? body.email.trim() : "";
-  const password = typeof body?.password === "string" ? body.password : "";
-  const ip = getClientIp(c);
-  const emailKey = email.toLowerCase();
-
-  if (
-    isRateLimited(`auth:signup:ip:${ip}`, { windowMs: 10 * 60 * 1000, max: 20 }) ||
-    (emailKey &&
-      isRateLimited(`auth:signup:${ip}:${emailKey}`, { windowMs: 10 * 60 * 1000, max: 5 }))
-  ) {
-    return jsonError(c, "Too many requests. Please try again later.", 429, "RATE_LIMIT");
-  }
-
-  if (!name || !email || !password) {
-    return jsonError(c, "Name, email, and password required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (Buffer.byteLength(password, "utf8") > PASSWORD_MAX_BYTES) {
-    return jsonError(c, "Password too long.", 400, "AUTH_PASSWORD_TOO_LONG");
-  }
-
-  const passwordHash = bcrypt.hashSync(password, 10);
-  const userId = crypto.randomUUID();
-
-  try {
-    db.query(
-      "INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, ?)"
-    ).run(userId, name, email, passwordHash);
-  } catch (err) {
-    logAuthFailure({ email: emailKey, ip, reason: "email_exists" });
-    return jsonError(c, "Email already exists.", 409, "AUTH_EMAIL_EXISTS");
-  }
-
-  const verification = createTokenWithExpiry(EMAIL_VERIFY_EXPIRES_HOURS);
-  db.query(
-    "INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
-  ).run(crypto.randomUUID(), userId, verification.tokenHash, verification.expiresAt);
-
-  const verifyLink = `${APP_BASE_URL}/verify?token=${verification.token}`;
-  try {
-    await sendEmail({
-      to: email,
-      subject: "Verify your Sjedule account",
-      text: `Click to verify your email: ${verifyLink}`,
-      html: `<p>Click to verify your email:</p><p><a href="${verifyLink}">${verifyLink}</a></p>`,
-    });
-  } catch (err) {
-    console.error("Failed to send verification email:", err);
-    return jsonError(c, "Failed to send verification email.", 502, "AUTH_EMAIL_SEND_FAILED");
-  }
-
-  return c.json({ ok: true, verificationRequired: true });
-});
-
-app.get("/api/auth/me", c => {
-  const user = getSessionUser(c);
-  if (!user) {
-    return c.json({ error: "Unauthorized." }, 401);
-  }
-
-  return c.json({ user });
-});
-
-app.post("/api/auth/verify", async c => {
-  const body = await c.req.json().catch(() => null);
-  const token = typeof body?.token === "string" ? body.token : "";
-  if (!token) {
-    return jsonError(c, "Token is required.", 400, "AUTH_TOKEN_REQUIRED");
-  }
-
-  const tokenHash = hashToken(token);
-  const row = db
-    .query(
-      "SELECT user_id, expires_at FROM email_verification_tokens WHERE token_hash = ? LIMIT 1"
-    )
-    .get(tokenHash) as { user_id: string; expires_at: number } | null;
-
-  if (!row || row.expires_at <= Math.floor(Date.now() / 1000)) {
-    return jsonError(c, "Invalid or expired token.", 400, "AUTH_TOKEN_INVALID");
-  }
-
-  db.query("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?")
-    .run(row.user_id);
-  db.query("DELETE FROM email_verification_tokens WHERE user_id = ?").run(row.user_id);
-
-  return jsonOk(c, { ok: true });
-});
-
-app.post("/api/auth/verify/resend", async c => {
-  const body = await c.req.json().catch(() => null);
-  const email = typeof body?.email === "string" ? body.email.trim() : "";
-  const ip = getClientIp(c);
-  const emailKey = email.toLowerCase();
-
-  if (!email) {
-    return jsonError(c, "Email is required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (
-    isRateLimited(`auth:verify:ip:${ip}`, { windowMs: 10 * 60 * 1000, max: 20 }) ||
-    (emailKey &&
-      isRateLimited(`auth:verify:${ip}:${emailKey}`, { windowMs: 10 * 60 * 1000, max: 5 }))
-  ) {
-    return jsonError(c, "Too many requests. Please try again later.", 429, "RATE_LIMIT");
-  }
-
-  const user = db
-    .query(
-      "SELECT id, email_verified_at FROM users WHERE email = ? LIMIT 1"
-    )
-    .get(email) as { id: string; email_verified_at: string | null } | null;
-
-  if (!user || user.email_verified_at) {
-    return jsonOk(c, { ok: true });
-  }
-
-  db.query("DELETE FROM email_verification_tokens WHERE user_id = ?").run(user.id);
-  const verification = createTokenWithExpiry(EMAIL_VERIFY_EXPIRES_HOURS);
-  db.query(
-    "INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
-  ).run(crypto.randomUUID(), user.id, verification.tokenHash, verification.expiresAt);
-
-  const verifyLink = `${APP_BASE_URL}/verify?token=${verification.token}`;
-  try {
-    await sendEmail({
-      to: email,
-      subject: "Verify your Sjedule account",
-      text: `Click to verify your email: ${verifyLink}`,
-      html: `<p>Click to verify your email:</p><p><a href="${verifyLink}">${verifyLink}</a></p>`,
-    });
-  } catch (err) {
-    console.error("Failed to send verification email:", err);
-    return jsonError(c, "Failed to send verification email.", 502, "AUTH_EMAIL_SEND_FAILED");
-  }
-
-  return jsonOk(c, { ok: true });
-});
-
-app.post("/api/auth/password-reset/request", async c => {
-  const body = await c.req.json().catch(() => null);
-  const email = typeof body?.email === "string" ? body.email.trim() : "";
-  const ip = getClientIp(c);
-  const emailKey = email.toLowerCase();
-
-  if (!email) {
-    return jsonError(c, "Email is required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (
-    isRateLimited(`auth:reset:ip:${ip}`, { windowMs: 10 * 60 * 1000, max: 20 }) ||
-    (emailKey &&
-      isRateLimited(`auth:reset:${ip}:${emailKey}`, { windowMs: 10 * 60 * 1000, max: 5 }))
-  ) {
-    return jsonError(c, "Too many requests. Please try again later.", 429, "RATE_LIMIT");
-  }
-
-  const user = db
-    .query("SELECT id, email_verified_at FROM users WHERE email = ? LIMIT 1")
-    .get(email) as { id: string; email_verified_at: string | null } | null;
-
-  if (!user || !user.email_verified_at) {
-    return jsonOk(c, { ok: true });
-  }
-
-  db.query("DELETE FROM password_reset_tokens WHERE user_id = ?").run(user.id);
-  const reset = createTokenWithExpiry(PASSWORD_RESET_EXPIRES_HOURS);
-  db.query(
-    "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
-  ).run(crypto.randomUUID(), user.id, reset.tokenHash, reset.expiresAt);
-
-  const resetLink = `${APP_BASE_URL}/reset/confirm?token=${reset.token}`;
-  try {
-    await sendEmail({
-      to: email,
-      subject: "Reset your Sjedule password",
-      text: `Click to reset your password: ${resetLink}`,
-      html: `<p>Click to reset your password:</p><p><a href="${resetLink}">${resetLink}</a></p>`,
-    });
-  } catch (err) {
-    console.error("Failed to send reset email:", err);
-    return jsonError(c, "Failed to send reset email.", 502, "AUTH_EMAIL_SEND_FAILED");
-  }
-
-  return jsonOk(c, { ok: true });
-});
-
-app.post("/api/auth/password-reset/confirm", async c => {
-  const body = await c.req.json().catch(() => null);
-  const token = typeof body?.token === "string" ? body.token : "";
-  const password = typeof body?.password === "string" ? body.password : "";
-
-  if (!token || !password) {
-    return jsonError(c, "Token and password are required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (Buffer.byteLength(password, "utf8") > PASSWORD_MAX_BYTES) {
-    return jsonError(c, "Password too long.", 400, "AUTH_PASSWORD_TOO_LONG");
-  }
-
-  const tokenHash = hashToken(token);
-  const row = db
-    .query(
-      `SELECT user_id, expires_at, used_at
-       FROM password_reset_tokens
-       WHERE token_hash = ?
-       LIMIT 1`
-    )
-    .get(tokenHash) as { user_id: string; expires_at: number; used_at: string | null } | null;
-
-  if (!row || row.used_at || row.expires_at <= Math.floor(Date.now() / 1000)) {
-    return jsonError(c, "Invalid or expired token.", 400, "AUTH_TOKEN_INVALID");
-  }
-
-  const passwordHash = bcrypt.hashSync(password, 10);
-  db.query("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, row.user_id);
-  db.query(
-    "UPDATE password_reset_tokens SET used_at = datetime('now') WHERE token_hash = ?"
-  ).run(tokenHash);
-  db.query("DELETE FROM sessions WHERE user_id = ?").run(row.user_id);
-
-  return jsonOk(c, { ok: true });
-});
-
-app.post("/api/auth/logout", c => {
-  const user = getSessionUser(c);
-  if (user) {
-    db.query("DELETE FROM sessions WHERE user_id = ?").run(user.id);
-  }
-
-  clearSessionCookie(c);
-
-  return c.json({ ok: true });
-});
-
-app.use("/api/clients", requireAuth);
-app.use("/api/clients/*", requireAuth);
-app.use("/api/services", requireAuth);
-app.use("/api/services/*", requireAuth);
-app.use("/api/appointments", requireAuth);
-app.use("/api/appointments/*", requireAuth);
-app.use("/api/connections", requireAuth);
-app.use("/api/connections/*", requireAuth);
-app.use("/api/exports", requireAuth);
-app.use("/api/exports/*", requireAuth);
-app.use("/api/account", requireAuth);
-app.use("/api/account/*", requireAuth);
-
-app.get("/api/connections", c => {
+app.get("/api/connections", async c => {
   const user = c.get("user");
-  const rows = db
-    .query(
+  const rows = (await c.env.DB.prepare(
       `SELECT platform, status, account_name, external_account_id, connected_at, last_error, updated_at
        FROM channel_connections
        WHERE user_id = ?`
-    )
-    .all(user.id) as ConnectionRow[];
+    ).bind(user.id).all<ConnectionRow>()).results;
 
   const byPlatform = new Map<ConnectionPlatform, ConnectionRow>(
     rows.map(row => [row.platform, row])
@@ -482,7 +142,7 @@ app.post("/api/connections/:platform/connect", async c => {
   const accountName = getOptionalString(body?.accountName);
   const externalAccountId = getOptionalString(body?.externalAccountId);
 
-  db.query(
+  const row = await c.env.DB.prepare(
     `INSERT INTO channel_connections (
       id, user_id, platform, status, account_name, external_account_id, connected_at, last_error, updated_at
     )
@@ -493,23 +153,15 @@ app.post("/api/connections/:platform/connect", async c => {
       external_account_id = excluded.external_account_id,
       connected_at = datetime('now'),
       last_error = NULL,
-      updated_at = datetime('now')`
-  ).run(
+      updated_at = datetime('now')
+    RETURNING *`
+  ).bind(
     crypto.randomUUID(),
     user.id,
     platform,
     accountName ?? null,
     externalAccountId ?? null
-  );
-
-  const row = db
-    .query(
-      `SELECT platform, status, account_name, external_account_id, connected_at, last_error, updated_at
-       FROM channel_connections
-       WHERE user_id = ? AND platform = ?
-       LIMIT 1`
-    )
-    .get(user.id, platform) as ConnectionRow | null;
+  ).first<ConnectionRow>();
 
   if (!row) {
     return jsonError(c, "Failed to connect account.", 500, "CONNECTION_CONNECT_FAILED");
@@ -526,14 +178,14 @@ app.post("/api/connections/:platform/connect", async c => {
   });
 });
 
-app.post("/api/connections/:platform/disconnect", c => {
+app.post("/api/connections/:platform/disconnect", async c => {
   const user = c.get("user");
   const platform = c.req.param("platform");
   if (!isConnectionPlatform(platform)) {
     return jsonError(c, "Unsupported platform.", 400, "CONNECTION_PLATFORM_INVALID");
   }
 
-  db.query(
+  const row = await c.env.DB.prepare(
     `INSERT INTO channel_connections (
       id, user_id, platform, status, account_name, external_account_id, connected_at, last_error, updated_at
     )
@@ -544,17 +196,9 @@ app.post("/api/connections/:platform/disconnect", c => {
       external_account_id = NULL,
       connected_at = NULL,
       last_error = NULL,
-      updated_at = datetime('now')`
-  ).run(crypto.randomUUID(), user.id, platform);
-
-  const row = db
-    .query(
-      `SELECT platform, status, account_name, external_account_id, connected_at, last_error, updated_at
-       FROM channel_connections
-       WHERE user_id = ? AND platform = ?
-       LIMIT 1`
-    )
-    .get(user.id, platform) as ConnectionRow | null;
+      updated_at = datetime('now')
+    RETURNING *`
+  ).bind(crypto.randomUUID(), user.id, platform).first<ConnectionRow>();
 
   if (!row) {
     return jsonError(c, "Failed to disconnect account.", 500, "CONNECTION_DISCONNECT_FAILED");
@@ -571,10 +215,10 @@ app.post("/api/connections/:platform/disconnect", c => {
   });
 });
 
-app.get("/api/clients", c => {
+app.get("/api/clients", async c => {
   const user = c.get("user");
   const q = c.req.query("q")?.trim();
-  let rows: unknown[];
+  let rows: DbClientRow[];
 
   if (q) {
     // Escape SQL LIKE wildcards
@@ -583,8 +227,7 @@ app.get("/api/clients", c => {
       .replace(/%/g, "\\%")
       .replace(/_/g, "\\_");
     const like = `%${escaped}%`;
-    rows = db
-      .query(
+    rows = (await c.env.DB.prepare(
         `SELECT * FROM clients
          WHERE user_id = ?
            AND (first_name LIKE ? ESCAPE '\\'
@@ -592,17 +235,14 @@ app.get("/api/clients", c => {
              OR (first_name || ' ' || last_name) LIKE ? ESCAPE '\\'
              OR email LIKE ? ESCAPE '\\')
          ORDER BY first_name ASC, last_name ASC`
-      )
-      .all(user.id, like, like, like, like);
+      ).bind(user.id, like, like, like, like).all<DbClientRow>()).results;
   } else {
-    rows = db
-      .query(
+    rows = (await c.env.DB.prepare(
         "SELECT * FROM clients WHERE user_id = ? ORDER BY first_name ASC, last_name ASC"
-      )
-      .all(user.id);
+      ).bind(user.id).all<DbClientRow>()).results;
   }
 
-  const clients = (rows as Parameters<typeof mapClient>[0][]).map(mapClient);
+  const clients = rows.map(mapClient);
   return jsonOk(c, clients);
 });
 
@@ -619,19 +259,10 @@ app.post("/api/clients", async c => {
   const phone = getOptionalString(body?.phone);
   const notes = getOptionalString(body?.notes);
 
-  const existing = db
-    .query(
-      "SELECT id FROM clients WHERE user_id = ? AND first_name = ? AND last_name = ? LIMIT 1"
-    )
-    .get(user.id, firstName, lastName);
-  if (existing) {
-    return jsonError(c, "Client with this name already exists.", 409, "CLIENT_DUPLICATE");
-  }
-
   const id = crypto.randomUUID();
-  db.query(
-    "INSERT INTO clients (id, user_id, name, first_name, last_name, email, phone, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).run(
+  const row = await c.env.DB.prepare(
+    "INSERT INTO clients (id, user_id, name, first_name, last_name, email, phone, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+  ).bind(
     id,
     user.id,
     `${firstName} ${lastName}`.trim(),
@@ -640,20 +271,15 @@ app.post("/api/clients", async c => {
     email ?? null,
     phone ?? null,
     notes ?? null
-  );
-
-  const row = db
-    .query("SELECT * FROM clients WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapClient>[0];
+  ).first<DbClientRow>();
+  if (!row) return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   return jsonCreated(c, mapClient(row));
 });
 
 app.put("/api/clients/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
-  const existing = db
-    .query("SELECT * FROM clients WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapClient>[0] | null;
+  const existing = await c.env.DB.prepare("SELECT * FROM clients WHERE id = ? AND user_id = ?").bind(id, user.id).first<DbClientRow>();
   if (!existing) {
     return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   }
@@ -678,18 +304,9 @@ app.put("/api/clients/:id", async c => {
   const phone = phoneInput === undefined ? existing.phone : phoneInput;
   const notes = notesInput === undefined ? existing.notes : notesInput;
 
-  const duplicate = db
-    .query(
-      "SELECT id FROM clients WHERE id != ? AND user_id = ? AND first_name = ? AND last_name = ? LIMIT 1"
-    )
-    .get(id, user.id, firstName, lastName);
-  if (duplicate) {
-    return jsonError(c, "Client with this name already exists.", 409, "CLIENT_DUPLICATE");
-  }
-
-  db.query(
-    "UPDATE clients SET name = ?, first_name = ?, last_name = ?, email = ?, phone = ?, notes = ? WHERE id = ? AND user_id = ?"
-  ).run(
+  const row = await c.env.DB.prepare(
+    "UPDATE clients SET name = ?, first_name = ?, last_name = ?, email = ?, phone = ?, notes = ? WHERE id = ? AND user_id = ? RETURNING *"
+  ).bind(
     `${firstName} ${lastName}`.trim(),
     firstName,
     lastName,
@@ -698,22 +315,17 @@ app.put("/api/clients/:id", async c => {
     notes,
     id,
     user.id
-  );
-
-  const row = db
-    .query("SELECT * FROM clients WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapClient>[0];
+  ).first<DbClientRow>();
+  if (!row) return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   return jsonOk(c, mapClient(row));
 });
 
-app.delete("/api/clients/:id", c => {
+app.delete("/api/clients/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
 
   // Check if client has appointments
-  const hasAppointments = db
-    .query("SELECT id FROM appointments WHERE client_id = ? AND user_id = ? LIMIT 1")
-    .get(id, user.id);
+  const hasAppointments = await c.env.DB.prepare("SELECT id FROM appointments WHERE client_id = ? AND user_id = ? LIMIT 1").bind(id, user.id).first();
   if (hasAppointments) {
     return jsonError(
       c,
@@ -723,21 +335,17 @@ app.delete("/api/clients/:id", c => {
     );
   }
 
-  const result = db
-    .query("DELETE FROM clients WHERE id = ? AND user_id = ?")
-    .run(id, user.id);
-  if (result.changes === 0) {
+  const result = await c.env.DB.prepare("DELETE FROM clients WHERE id = ? AND user_id = ?").bind(id, user.id).run();
+  if (result.meta.changes === 0) {
     return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   }
   return jsonOk(c, { ok: true });
 });
 
-app.get("/api/services", c => {
+app.get("/api/services", async c => {
   const user = c.get("user");
-  const rows = db
-    .query("SELECT * FROM services WHERE user_id = ? ORDER BY name ASC")
-    .all(user.id);
-  const services = (rows as Parameters<typeof mapService>[0][]).map(mapService);
+  const rows = (await c.env.DB.prepare("SELECT * FROM services WHERE user_id = ? ORDER BY name ASC").bind(user.id).all<DbServiceRow>()).results;
+  const services = rows.map(mapService);
   return jsonOk(c, services);
 });
 
@@ -764,22 +372,17 @@ app.post("/api/services", async c => {
   }
 
   const id = crypto.randomUUID();
-  db.query(
-    "INSERT INTO services (id, user_id, name, duration_minutes, price_cents) VALUES (?, ?, ?, ?, ?)"
-  ).run(id, user.id, name, durationMinutes, priceCents ?? null);
-
-  const row = db
-    .query("SELECT * FROM services WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapService>[0];
+  const row = await c.env.DB.prepare(
+    "INSERT INTO services (id, user_id, name, duration_minutes, price_cents) VALUES (?, ?, ?, ?, ?) RETURNING *"
+  ).bind(id, user.id, name, durationMinutes, priceCents ?? null).first<DbServiceRow>();
+  if (!row) return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   return jsonCreated(c, mapService(row));
 });
 
 app.put("/api/services/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
-  const existing = db
-    .query("SELECT * FROM services WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapService>[0] | null;
+  const existing = await c.env.DB.prepare("SELECT * FROM services WHERE id = ? AND user_id = ?").bind(id, user.id).first<DbServiceRow>();
   if (!existing) {
     return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   }
@@ -811,29 +414,24 @@ app.put("/api/services/:id", async c => {
     return jsonError(c, "Price cannot be negative.", 400, "SERVICE_PRICE_INVALID");
   }
 
-  db.query(
-    "UPDATE services SET name = ?, duration_minutes = ?, price_cents = ? WHERE id = ? AND user_id = ?"
-  ).run(name, durationMinutes, priceCents, id, user.id);
-
-  const row = db
-    .query("SELECT * FROM services WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapService>[0];
+  const row = await c.env.DB.prepare(
+    "UPDATE services SET name = ?, duration_minutes = ?, price_cents = ? WHERE id = ? AND user_id = ? RETURNING *"
+  ).bind(name, durationMinutes, priceCents, id, user.id).first<DbServiceRow>();
+  if (!row) return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   return jsonOk(c, mapService(row));
 });
 
-app.delete("/api/services/:id", c => {
+app.delete("/api/services/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
-  const result = db
-    .query("DELETE FROM services WHERE id = ? AND user_id = ?")
-    .run(id, user.id);
-  if (result.changes === 0) {
+  const result = await c.env.DB.prepare("DELETE FROM services WHERE id = ? AND user_id = ?").bind(id, user.id).run();
+  if (result.meta.changes === 0) {
     return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   }
   return jsonOk(c, { ok: true });
 });
 
-app.get("/api/appointments", c => {
+app.get("/api/appointments", async c => {
   const user = c.get("user");
   const fromParam = c.req.query("from");
   const toParam = c.req.query("to");
@@ -848,8 +446,7 @@ app.get("/api/appointments", c => {
   const from = new Date(fromParam).toISOString();
   const to = new Date(toParam).toISOString();
 
-  const rows = db
-    .query(
+  const rows = (await c.env.DB.prepare(
       `SELECT
         a.id,
         a.client_id,
@@ -859,15 +456,14 @@ app.get("/api/appointments", c => {
         a.status,
         a.notes,
         a.recurrence_group_id,
+        a.recurrence_rule,
         a.created_at,
-        c.id as client_id_join,
         c.first_name as client_first_name,
         c.last_name as client_last_name,
         c.email as client_email,
         c.phone as client_phone,
         c.notes as client_notes,
         c.created_at as client_created_at,
-       s.id as service_id_join,
        s.name as service_name,
        s.duration_minutes as service_duration_minutes,
        s.price_cents as service_price_cents,
@@ -878,16 +474,7 @@ app.get("/api/appointments", c => {
        WHERE a.user_id = ?
          AND a.start_time < ? AND a.end_time > ?
        ORDER BY a.start_time ASC`
-    )
-    .all(user.id, to, from) as Array<{
-      id: string;
-      client_id: string;
-      service_id: string;
-      start_time: string;
-      end_time: string;
-      status: string;
-      notes: string | null;
-      created_at: string;
+    ).bind(user.id, to, from).all<DbAppointmentRow & {
       client_first_name: string;
       client_last_name: string;
       client_email: string | null;
@@ -898,19 +485,10 @@ app.get("/api/appointments", c => {
       service_duration_minutes: number;
       service_price_cents: number | null;
       service_created_at: string;
-      recurrence_group_id: string | null;
-    }>;
+    }>()).results;
 
   const appointments = rows.map(row => ({
-    id: row.id,
-    clientId: row.client_id,
-    serviceId: row.service_id,
-    startUtc: row.start_time,
-    endUtc: row.end_time,
-    status: row.status as AppointmentStatus,
-    notes: row.notes,
-    recurrenceGroupId: row.recurrence_group_id,
-    createdAt: row.created_at,
+    ...mapAppointment(row),
     client: {
       id: row.client_id,
       firstName: row.client_first_name,
@@ -945,11 +523,11 @@ function generateRecurrenceDates(
   for (let i = 0; i < count; i++) {
     const start = new Date(startDate);
     if (pattern === "weekly") {
-      start.setDate(start.getDate() + i * 7);
+      start.setUTCDate(start.getUTCDate() + i * 7);
     } else if (pattern === "biweekly") {
-      start.setDate(start.getDate() + i * 14);
+      start.setUTCDate(start.getUTCDate() + i * 14);
     } else {
-      start.setMonth(start.getMonth() + i);
+      start.setUTCMonth(start.getUTCMonth() + i);
     }
     dates.push({ start, end: new Date(start.getTime() + durationMs) });
   }
@@ -1005,112 +583,69 @@ app.post("/api/appointments", async c => {
     return jsonError(c, "Invalid status.", 400, "APPOINTMENT_INVALID_STATUS");
   }
 
-  const clientExists = db
-    .query("SELECT id FROM clients WHERE id = ? AND user_id = ?")
-    .get(clientId, user.id);
+  const clientExists = await c.env.DB.prepare("SELECT id FROM clients WHERE id = ? AND user_id = ?").bind(clientId, user.id).first();
   if (!clientExists) {
     return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   }
 
-  const serviceExists = db
-    .query("SELECT id FROM services WHERE id = ? AND user_id = ?")
-    .get(serviceId, user.id);
+  const serviceExists = await c.env.DB.prepare("SELECT id FROM services WHERE id = ? AND user_id = ?").bind(serviceId, user.id).first();
   if (!serviceExists) {
     return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   }
 
-  // Handle recurring appointments
-  if (recurrence?.pattern && recurrence?.count) {
-    const pattern = recurrence.pattern as "weekly" | "biweekly" | "monthly";
-    if (!["weekly", "biweekly", "monthly"].includes(pattern)) {
-      return jsonError(c, "Invalid recurrence pattern.", 400, "RECURRENCE_INVALID_PATTERN");
-    }
-    const count = Math.min(Math.max(1, recurrence.count), 52);
+  const recurring = recurrence != null;
+  if (recurring && (!["weekly", "biweekly", "monthly"].includes(recurrence.pattern ?? "")
+      || !Number.isInteger(recurrence.count) || !recurrence.count || recurrence.count < 1 || recurrence.count > 52)) {
+    return jsonError(c, "Invalid recurrence.", 400, "RECURRENCE_INVALID_PATTERN");
+  }
+  if (!Array.isArray(excludeDates) || excludeDates.some(date => typeof date !== "string")) {
+    return jsonError(c, "Invalid exclusions.", 400, "RECURRENCE_INVALID_EXCLUSIONS");
+  }
+  const dates = generateRecurrenceDates(
+    new Date(startIso), new Date(endIso),
+    (recurrence?.pattern ?? "weekly") as "weekly" | "biweekly" | "monthly",
+    recurrence?.count ?? 1
+  );
+  const excluded = new Set(excludeDates);
+  const occurrences = dates.map(({ start, end }) => ({
+    startUtc: start.toISOString(),
+    endUtc: end.toISOString(),
+    excluded: recurring && excluded.has(start.toISOString()),
+  }));
 
-    const dates = generateRecurrenceDates(
-      new Date(startIso),
-      new Date(endIso),
-      pattern,
-      count
-    );
-
-    const excludeSet = new Set(excludeDates);
-
-    // Check overlaps for all dates
-    const occurrences = dates.map(({ start, end }) => {
-      const sIso = start.toISOString();
-      const eIso = end.toISOString();
-      const overlap = db
-        .query(
-          "SELECT id FROM appointments WHERE user_id = ? AND start_time < ? AND end_time > ? AND status != 'cancelled' LIMIT 1"
-        )
-        .get(user.id, eIso, sIso);
-      return {
-        startUtc: sIso,
-        endUtc: eIso,
-        hasConflict: !!overlap,
-        excluded: excludeSet.has(sIso),
-      };
+  if (dryRun) {
+    const checks = await c.env.DB.batch(occurrences.map(occ => c.env.DB.prepare(
+      "SELECT 1 FROM appointments WHERE user_id = ? AND start_time < ? AND end_time > ? AND status != 'cancelled' LIMIT 1"
+    ).bind(user.id, occ.endUtc, occ.startUtc)));
+    return jsonOk(c, {
+      occurrences: occurrences.map((occ, i) => ({
+        ...occ, hasConflict: status !== "cancelled" && checks[i].results.length > 0,
+      })),
     });
-
-    if (dryRun) {
-      return jsonOk(c, { occurrences });
-    }
-
-    // Create appointments for non-excluded, non-conflicting dates
-    const groupId = crypto.randomUUID();
-    const ruleJson = JSON.stringify({ pattern, count });
-    const created: Appointment[] = [];
-
-    for (let i = 0; i < occurrences.length; i++) {
-      const occ = occurrences[i];
-      if (occ.excluded) continue;
-
-      const id = crypto.randomUUID();
-      db.query(
-        "INSERT INTO appointments (id, user_id, client_id, service_id, start_time, end_time, status, notes, recurrence_group_id, recurrence_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).run(
-        id, user.id, clientId, serviceId,
-        occ.startUtc, occ.endUtc, status, notes ?? null,
-        groupId, i === 0 ? ruleJson : null
-      );
-
-      const row = db
-        .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-        .get(id, user.id) as Parameters<typeof mapAppointment>[0];
-      created.push(mapAppointment(row));
-    }
-
-    return jsonCreated(c, created);
   }
 
-  // Single appointment (existing logic)
-  const overlap = db
-    .query(
-      "SELECT id FROM appointments WHERE user_id = ? AND start_time < ? AND end_time > ? AND status != 'cancelled' LIMIT 1"
-    )
-    .get(user.id, endIso, startIso);
-  if (overlap) {
-    return jsonError(c, "Appointment overlaps an existing booking.", 409, "APPOINTMENT_OVERLAP");
-  }
-
-  const id = crypto.randomUUID();
-  db.query(
-    "INSERT INTO appointments (id, user_id, client_id, service_id, start_time, end_time, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).run(id, user.id, clientId, serviceId, startIso, endIso, status, notes ?? null);
-
-  const row = db
-    .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapAppointment>[0];
-  return jsonCreated(c, mapAppointment(row));
+  const groupId = recurring ? crypto.randomUUID() : null;
+  const included = occurrences.filter(occ => !occ.excluded);
+  if (!included.length) return jsonError(c, "Select a date.", 400, "RECURRENCE_EMPTY");
+  // D1 rolls back the full batch if any conflict trigger aborts.
+  const inserts = included.map((occ, i) => c.env.DB.prepare(`
+    INSERT INTO appointments
+      (id,user_id,client_id,service_id,start_time,end_time,status,notes,recurrence_group_id,recurrence_rule)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+  `).bind(
+    crypto.randomUUID(), user.id, clientId, serviceId, occ.startUtc, occ.endUtc,
+    status, notes ?? null, groupId, recurring && i === 0
+      ? JSON.stringify({ pattern: recurrence.pattern, count: recurrence.count }) : null
+  ));
+  const results = await c.env.DB.batch<DbAppointmentRow>(inserts);
+  const created = results.map(result => mapAppointment(result.results[0]));
+  return jsonCreated(c, recurring ? created : created[0]);
 });
 
 app.put("/api/appointments/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
-  const existing = db
-    .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapAppointment>[0] | null;
+  const existing = await c.env.DB.prepare("SELECT * FROM appointments WHERE id = ? AND user_id = ?").bind(id, user.id).first<DbAppointmentRow>();
   if (!existing) {
     return jsonError(c, "Appointment not found.", 404, "APPOINTMENT_NOT_FOUND");
   }
@@ -1161,107 +696,82 @@ app.put("/api/appointments/:id", async c => {
     return jsonError(c, "Invalid status.", 400, "APPOINTMENT_INVALID_STATUS");
   }
 
-  const clientExists = db
-    .query("SELECT id FROM clients WHERE id = ? AND user_id = ?")
-    .get(clientId, user.id);
+  const clientExists = await c.env.DB.prepare("SELECT id FROM clients WHERE id = ? AND user_id = ?").bind(clientId, user.id).first();
   if (!clientExists) {
     return jsonError(c, "Client not found.", 404, "CLIENT_NOT_FOUND");
   }
 
-  const serviceExists = db
-    .query("SELECT id FROM services WHERE id = ? AND user_id = ?")
-    .get(serviceId, user.id);
+  const serviceExists = await c.env.DB.prepare("SELECT id FROM services WHERE id = ? AND user_id = ?").bind(serviceId, user.id).first();
   if (!serviceExists) {
     return jsonError(c, "Service not found.", 404, "SERVICE_NOT_FOUND");
   }
 
-  const overlap = db
-    .query(
-      "SELECT id FROM appointments WHERE id != ? AND user_id = ? AND start_time < ? AND end_time > ? AND status != 'cancelled' LIMIT 1"
-    )
-    .get(id, user.id, endIso, startIso);
-  if (overlap) {
-    return jsonError(c, "Appointment overlaps an existing booking.", 409, "APPOINTMENT_OVERLAP");
-  }
-
   const notes = notesInput === undefined ? existing.notes : notesInput;
   const scope = getOptionalString(body?.scope) ?? "single";
-
-  if (scope === "future" && existing.recurrence_group_id) {
-    // Update this and all future appointments in the group
-    const futureRows = db
-      .query(
-        "SELECT id, start_time, end_time FROM appointments WHERE user_id = ? AND recurrence_group_id = ? AND start_time >= ? ORDER BY start_time ASC"
-      )
-      .all(user.id, existing.recurrence_group_id, existing.start_time) as Array<{ id: string; start_time: string; end_time: string }>;
-
-    const originalStart = new Date(existing.start_time);
-    const originalEnd = new Date(existing.end_time);
-    const newStart = new Date(startIso);
-    const newEnd = new Date(endIso);
-    const startDiffMs = newStart.getTime() - originalStart.getTime();
-    const newDurationMs = newEnd.getTime() - newStart.getTime();
-
-    for (const futureRow of futureRows) {
-      const fStart = new Date(new Date(futureRow.start_time).getTime() + startDiffMs);
-      const fEnd = new Date(fStart.getTime() + newDurationMs);
-      db.query(
-        "UPDATE appointments SET client_id = ?, service_id = ?, start_time = ?, end_time = ?, status = ?, notes = ? WHERE id = ? AND user_id = ?"
-      ).run(clientId, serviceId, fStart.toISOString(), fEnd.toISOString(), status, notes, futureRow.id, user.id);
-    }
-
-    const row = db
-      .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-      .get(id, user.id) as Parameters<typeof mapAppointment>[0];
-    return jsonOk(c, mapAppointment(row));
+  if (scope !== "future" && scope !== "single") {
+    return jsonError(c, "Invalid edit scope.", 400);
   }
 
-  // Single edit — detach from recurrence group
-  const newRecurrenceGroupId = scope === "single" && existing.recurrence_group_id ? null : existing.recurrence_group_id;
-
-  db.query(
-    "UPDATE appointments SET client_id = ?, service_id = ?, start_time = ?, end_time = ?, status = ?, notes = ?, recurrence_group_id = ?, recurrence_rule = ? WHERE id = ? AND user_id = ?"
-  ).run(clientId, serviceId, startIso, endIso, status, notes, newRecurrenceGroupId, null, id, user.id);
-
-  const row = db
-    .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapAppointment>[0];
-  return jsonOk(c, mapAppointment(row));
+  if (scope === "future" && existing.recurrence_group_id) {
+    const delta = Date.parse(startIso) - Date.parse(existing.start_time);
+    const duration = Date.parse(endIso) - Date.parse(startIso);
+    // Move the leading edge first to free up slots for the rest of the series.
+    const rows = await c.env.DB.prepare(`
+      SELECT id, start_time FROM appointments
+      WHERE user_id = ? AND recurrence_group_id = ? AND start_time >= ?
+      ORDER BY start_time ASC
+    `).bind(user.id, existing.recurrence_group_id, existing.start_time).all<{ id: string; start_time: string }>();
+    if (delta > 0) rows.results.reverse();
+    const changes = rows.results.map(item => {
+      const start = Date.parse(item.start_time) + delta;
+      return c.env.DB.prepare(`
+        UPDATE appointments SET client_id = ?, service_id = ?, start_time = ?, end_time = ?, status = ?, notes = ?
+        WHERE id = ? AND user_id = ? AND recurrence_group_id = ?
+      `).bind(clientId, serviceId, new Date(start).toISOString(), new Date(start + duration).toISOString(),
+        status, notes, item.id, user.id, existing.recurrence_group_id);
+    });
+    if (changes.length) await c.env.DB.batch(changes);
+  } else {
+    await c.env.DB.prepare(`
+      UPDATE appointments SET client_id = ?, service_id = ?, start_time = ?, end_time = ?,
+        status = ?, notes = ?, recurrence_group_id = NULL, recurrence_rule = NULL
+      WHERE id = ? AND user_id = ?
+    `).bind(clientId, serviceId, startIso, endIso, status, notes, id, user.id).run();
+  }
+  const row = await c.env.DB.prepare("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
+    .bind(id, user.id).first<DbAppointmentRow>();
+  return row ? jsonOk(c, mapAppointment(row)) : jsonError(c, "Appointment not found.", 404, "APPOINTMENT_NOT_FOUND");
 });
 
-app.delete("/api/appointments/:id", c => {
+app.delete("/api/appointments/:id", async c => {
   const user = c.get("user");
   const id = c.req.param("id");
   const scope = c.req.query("scope") ?? "single";
 
-  const existing = db
-    .query("SELECT * FROM appointments WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as Parameters<typeof mapAppointment>[0] | null;
+  const existing = await c.env.DB.prepare("SELECT * FROM appointments WHERE id = ? AND user_id = ?").bind(id, user.id).first<DbAppointmentRow>();
   if (!existing) {
     return jsonError(c, "Appointment not found.", 404, "APPOINTMENT_NOT_FOUND");
   }
 
   if (scope === "future" && existing.recurrence_group_id) {
-    db.query(
+    await c.env.DB.prepare(
       "DELETE FROM appointments WHERE user_id = ? AND recurrence_group_id = ? AND start_time >= ?"
-    ).run(user.id, existing.recurrence_group_id, existing.start_time);
+    ).bind(user.id, existing.recurrence_group_id, existing.start_time).run();
   } else {
-    db.query("DELETE FROM appointments WHERE id = ? AND user_id = ?").run(id, user.id);
+    await c.env.DB.prepare("DELETE FROM appointments WHERE id = ? AND user_id = ?").bind(id, user.id).run();
   }
 
   return jsonOk(c, { ok: true });
 });
 
-app.get("/api/exports/clients", c => {
+app.get("/api/exports/clients", async c => {
   const user = c.get("user");
-  const rows = db
-    .query(
+  const rows = (await c.env.DB.prepare(
       `SELECT first_name, last_name, email, phone, notes, created_at
        FROM clients
        WHERE user_id = ?
        ORDER BY first_name ASC, last_name ASC`
-    )
-    .all(user.id) as Record<string, unknown>[];
+    ).bind(user.id).all<Record<string, unknown>>()).results;
 
   const headers = [
     "first_name",
@@ -1279,10 +789,9 @@ app.get("/api/exports/clients", c => {
   });
 });
 
-app.get("/api/exports/appointments", c => {
+app.get("/api/exports/appointments", async c => {
   const user = c.get("user");
-  const rows = db
-    .query(
+  const rows = (await c.env.DB.prepare(
       `SELECT
          a.start_time,
          a.end_time,
@@ -1299,8 +808,7 @@ app.get("/api/exports/appointments", c => {
        JOIN services s ON a.service_id = s.id AND s.user_id = a.user_id
        WHERE a.user_id = ?
        ORDER BY a.start_time ASC`
-    )
-    .all(user.id) as Record<string, unknown>[];
+    ).bind(user.id).all<Record<string, unknown>>()).results;
 
   const headers = [
     "start_time",
@@ -1322,45 +830,9 @@ app.get("/api/exports/appointments", c => {
   });
 });
 
-app.post("/api/account/delete", async c => {
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => null);
-  const password = typeof body?.password === "string" ? body.password : "";
-  const ip = getClientIp(c);
-
-  if (
-    isRateLimited(`auth:delete:ip:${ip}`, { windowMs: 10 * 60 * 1000, max: 10 }) ||
-    isRateLimited(`auth:delete:user:${user.id}`, { windowMs: 10 * 60 * 1000, max: 5 })
-  ) {
-    return jsonError(c, "Too many requests. Please try again later.", 429, "RATE_LIMIT");
-  }
-
-  if (!password) {
-    return jsonError(c, "Password is required.", 400, "AUTH_REQUIRED_FIELDS");
-  }
-
-  if (Buffer.byteLength(password, "utf8") > PASSWORD_MAX_BYTES) {
-    return jsonError(c, "Password too long.", 400, "AUTH_PASSWORD_TOO_LONG");
-  }
-
-  const existing = db
-    .query("SELECT password_hash FROM users WHERE id = ? LIMIT 1")
-    .get(user.id) as { password_hash: string } | null;
-
-  if (!existing || !bcrypt.compareSync(password, existing.password_hash)) {
-    return jsonError(c, "Invalid credentials.", 401, "AUTH_INVALID_CREDENTIALS");
-  }
-
-  db.query("DELETE FROM users WHERE id = ?").run(user.id);
-  clearSessionCookie(c);
-  return jsonOk(c, { ok: true });
-});
-
-if (process.env.NODE_ENV !== "test") {
-  Bun.serve({
-    port,
-    fetch: app.fetch,
-  });
-
-  console.log(`API running on http://localhost:${port}`);
-}
+export default {
+  fetch: app.fetch,
+  async scheduled(_event, env) {
+    await cleanup(env.DB);
+  },
+} satisfies ExportedHandler<Env>;

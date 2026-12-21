@@ -7,14 +7,17 @@
 
 ## Conventions
 - Base path: `/api`
-- Auth via HttpOnly cookie `planner_session`.
+- Auth via Secure, HttpOnly cookie `__Host-sjedule`. Writes require a matching Origin.
 - JSON responses: `{ data: ... }` on success, `{ error: "message" }` on failure.
 - Status codes: 200/201 for success, 400 for validation, 401 for auth, 404 for missing, 409 for conflicts.
 
 ## Auth
-- `POST /api/auth/signup` (first owner only)
+- `POST /api/auth/signup`
   - Body: `{ name, email, password }`
-  - Response: `{ user }`
+  - Response: `{ ok: true, verificationRequired: true }`
+- `POST /api/auth/verify` consumes a single-use token from the email link.
+- `POST /api/auth/verify/resend` requests a new verification link.
+- `POST /api/auth/password-reset/request` and `POST /api/auth/password-reset/confirm` handle password recovery.
 - `POST /api/auth/login`
   - Body: `{ email, password }`
   - Response: `{ user }`
@@ -27,7 +30,7 @@
 - `GET /api/clients`
   - Optional: `?q=` for name search
 - `POST /api/clients`
-  - Body: `{ name, email?, phone?, notes? }`
+  - Body: `{ firstName, lastName, email?, phone?, notes? }`
 - `PUT /api/clients/:id`
   - Body: same as create
 - `DELETE /api/clients/:id`
@@ -50,8 +53,8 @@
 - `DELETE /api/appointments/:id`
 
 ## Validation Rules
-- Require auth for all non-auth routes.
-- Overlap check: any appointment where `start < newEnd AND end > newStart`.
+- Require auth for protected data routes. Health is public.
+- Overlap check: any non-cancelled appointment for the same owner where `start < newEnd AND end > newStart`.
 - Status enum: `confirmed | hold | cancelled`.
 
 ## Implementation Order

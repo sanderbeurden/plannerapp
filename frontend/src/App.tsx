@@ -12,7 +12,6 @@ import { Signup } from "@/pages/Signup";
 import { VerifyEmail } from "@/pages/VerifyEmail";
 import { ResetPassword } from "@/pages/ResetPassword";
 import { ResetPasswordRequest } from "@/pages/ResetPasswordRequest";
-import { Analytics } from "@vercel/analytics/react";
 
 const Dashboard = lazy(() => import("@/pages/Dashboard").then((m) => ({ default: m.Dashboard })));
 const Services = lazy(() => import("@/pages/Services").then((m) => ({ default: m.Services })));
@@ -50,7 +49,6 @@ export function App() {
                 <Route path="*" element={<Landing />} />
               </Routes>
             </Suspense>
-            <Analytics />
           </AuthProvider>
         </I18nProvider>
       </SettingsProvider>

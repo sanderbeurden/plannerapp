@@ -12,7 +12,7 @@ import {
 
 export function MiniCalendar() {
   const { selectedDate, setSelectedDate, setView } = useCalendar();
-  const { monthNames, dayNamesShort } = useTranslation();
+  const { t, monthNames, dayNamesShort } = useTranslation();
   const [viewMonth, setViewMonth] = useState(() => startOfMonth(selectedDate));
 
   const monthGrid = getMonthGrid(viewMonth);
@@ -47,13 +47,13 @@ export function MiniCalendar() {
         </h3>
         <div className="flex items-center gap-1">
           <button
-            onClick={goToPrevMonth}
+            aria-label={t("common.previous")} onClick={goToPrevMonth}
             className="rounded-lg p-1.5 hover:bg-muted transition-colors"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
           <button
-            onClick={goToNextMonth}
+            aria-label={t("common.next")} onClick={goToNextMonth}
             className="rounded-lg p-1.5 hover:bg-muted transition-colors"
           >
             <ChevronRight className="h-4 w-4" />

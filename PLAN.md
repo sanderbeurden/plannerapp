@@ -16,8 +16,8 @@ Build a React SPA + Hono backend for a single salon owner (beautician/barber) to
 
 ## Architecture
 - Frontend: React SPA, client-side routing
-- Backend: Hono API server running on Bun
-- Database: SQLite for MVP (single owner, local or hosted file)
+- Backend: Hono on Cloudflare Workers
+- Database: Cloudflare D1 with tenant-scoped foreign keys
 - Auth: session cookie (HTTP-only) + server-side session store
 
 ## Data Model (UTC stored)
@@ -73,7 +73,7 @@ Build a React SPA + Hono backend for a single salon owner (beautician/barber) to
 ## Test Strategy
 ### Tooling
 - Frontend: Vitest + React Testing Library + jsdom
-- Backend: bun:test (native to Bun) + supertest-style request helpers if needed
+- Backend: bun:test against a local Worker with isolated D1 and simulated email
 
 ### Test Scope
 - Unit: date/time utils, formatting (e.g., "8h"), overlap validation

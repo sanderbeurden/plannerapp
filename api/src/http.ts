@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 export function jsonOk<T>(c: Context, data: T) {
   return c.json({ data });
@@ -11,7 +12,7 @@ export function jsonCreated<T>(c: Context, data: T) {
 export function jsonError(
   c: Context,
   message: string,
-  status = 400,
+  status: ContentfulStatusCode = 400,
   code?: string
 ) {
   return c.json({ error: message, code }, status);

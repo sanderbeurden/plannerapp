@@ -19,6 +19,8 @@ export function Services() {
   const [saving, setSaving] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
+  const [deleteFailed, setDeleteFailed] = useState(false);
+
   // Form state
   const [name, setName] = useState("");
   const [duration, setDuration] = useState("30");
@@ -84,9 +86,10 @@ export function Services() {
 
   const handleDelete = async (id: string) => {
     setSaving(true);
-    await deleteService(id);
+    const removed = await deleteService(id);
     setSaving(false);
-    setDeleteConfirm(null);
+    setDeleteFailed(!removed);
+    if (removed) setDeleteConfirm(null);
   };
 
   if (loading) {
@@ -101,7 +104,7 @@ export function Services() {
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border bg-card/70">
         <div className="mx-auto flex w-full max-w-3xl items-center gap-4 px-6 py-4">
-          <Link to="/app" className="text-muted-foreground hover:text-foreground transition-colors">
+          <Link to="/app" aria-label={t("common.back")} className="text-muted-foreground hover:text-foreground transition-colors">
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div>
@@ -259,6 +262,9 @@ export function Services() {
                       <p className="text-sm text-muted-foreground">
                         {t("services.deleteWarning")}
                       </p>
+                      {deleteFailed && (
+                        <p role="alert" className="text-sm text-destructive">{t("services.deleteFailed")}</p>
+                      )}
                       <div className="flex justify-end gap-2">
                         <Button variant="ghost" onClick={() => setDeleteConfirm(null)} disabled={saving}>
                           {t("common.cancel")}
@@ -289,6 +295,7 @@ export function Services() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`${t("common.edit")} ${service.name}`}
                           onClick={() => startEditing(service)}
                           className="h-8 w-8"
                         >
@@ -297,7 +304,8 @@ export function Services() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => setDeleteConfirm(service.id)}
+                          aria-label={`${t("common.delete")} ${service.name}`}
+                          onClick={() => { setDeleteFailed(false); setDeleteConfirm(service.id); }}
                           className="h-8 w-8 text-muted-foreground hover:text-destructive"
                         >
                           <Trash2 className="h-4 w-4" />

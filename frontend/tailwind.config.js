@@ -6,7 +6,7 @@ const config = {
     hoverOnlyWhenSupported: true,
   },
   darkMode: ["class"],
-  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  content: { relative: true, files: ["./index.html", "./src/**/*.{ts,tsx}"] },
   theme: {
     extend: {
       colors: {

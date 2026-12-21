@@ -13,7 +13,7 @@ export function VerifyEmail() {
   const [status, setStatus] = useState<Status>("idle");
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(location.hash.slice(1));
     const token = params.get("token") ?? "";
     if (!token) {
       setStatus("error");
@@ -22,30 +22,34 @@ export function VerifyEmail() {
 
     let cancelled = false;
     setStatus("loading");
-    fetch(apiUrl("/api/auth/verify"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ token }),
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error("invalid");
-        }
-        if (!cancelled) {
-          setStatus("success");
-        }
+    // StrictMode replays effects. Only the active effect may consume the link.
+    const timer = window.setTimeout(() => {
+      fetch(apiUrl("/api/auth/verify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ token }),
       })
-      .catch(() => {
-        if (!cancelled) {
-          setStatus("error");
-        }
-      });
+        .then(async (response) => {
+          if (!response.ok) {
+            throw new Error("invalid");
+          }
+          if (!cancelled) {
+            setStatus("success");
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setStatus("error");
+          }
+        });
+    }, 0);
 
     return () => {
+      window.clearTimeout(timer);
       cancelled = true;
     };
-  }, [location.search]);
+  }, [location.hash]);
 
   return (
     <div className="min-h-screen bg-background">
