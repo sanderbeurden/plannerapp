@@ -12,7 +12,7 @@
     "clsx": "^2.1.1",
     "lucide-react": "^0.474.0",
     "react": "^19.0.0",
-    "react-day-picker": "^8.10.1",
+    "react-day-picker": "^10.0.3",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.5",
     "tailwind-merge": "^2.5.4"
