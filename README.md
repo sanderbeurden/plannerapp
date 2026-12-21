@@ -25,19 +25,28 @@ bun run check
 
 The API suite creates a temporary migrated database and boots a local Worker. It checks account and session flows, cross-salon access, overlapping bookings, recurrence rollback, data exports and deletion. The frontend suite uses Vitest and Testing Library. The full check also runs TypeScript, the production build and Bun's audit.
 
-The read-only GitHub Actions workflow runs on pushes, pull requests and Mondays. Dependabot proposes weekly Bun and Actions updates. Review lockfile changes and keep secrets out of the repository.
+GitHub Actions runs checks on pushes, pull requests and Mondays. Dependabot proposes weekly Bun and Actions updates. Review lockfile changes and keep secrets out of the repository.
 
 ## Deployment
 
+Pushes to `main` trigger [production deployment](https://github.com/sanderbeurden/plannerapp/actions/workflows/check.yml). After checks pass, a separate job deploys the same Worker and static assets, then checks `https://sjedule.com/api/health`. Deployments run one at a time and skip superseded commits. Pull requests, other branches and scheduled checks cannot deploy.
+
+The GitHub environment `cloudflare-production` allows only the `main` branch. It holds the `CLOUDFLARE_ACCOUNT_ID` variable and `CLOUDFLARE_API_TOKEN` secret. Use a dedicated account token with Editor access to the individual `sjedule` Worker and Workers Routes Edit and Zone Read on `sjedule.com` only. To rotate it, run `gh secret set CLOUDFLARE_API_TOKEN --env cloudflare-production` and enter the token at the prompt. Leave Cloudflare Workers Builds disabled to avoid duplicate deployments.
+
+### Database changes and manual releases
+
+Production D1 migrations are manual. Review the SQL and apply compatible schema changes with `bun run migrate:remote` before pushing code that needs them. Defer destructive changes until the previous release no longer needs the old schema.
+
 The Worker configuration is in `frontend/cloudflare.config.ts`. It points at the existing `sjedule` D1 database. The database ID in the root migration scripts must match the binding. Use a separate database and Worker name for separate environments. The D1 baseline is for a clean database. Legacy development SQLite files are unused.
+
+For a manual release from the repository root, run
 
 ```sh
 cf auth whoami
-bun run migrate:remote
 bun run deploy
 ```
 
-Review pending SQL before applying remote migrations. The deploy script checks the workspace and deploys that same prebuilt output. Run project-specific `cf` commands from `frontend/`. Check `/api/health`, a deep link such as `/app/services`, and an unauthenticated `/api/clients` request, which should return 401.
+The deploy script checks the workspace and deploys that same prebuilt output. Run project-specific `cf` commands from `frontend/`. Check `/api/health`, a deep link such as `/app/services`, and an unauthenticated `/api/clients` request, which should return 401.
 
 ## Operations
 
